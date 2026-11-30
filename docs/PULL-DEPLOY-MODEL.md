@@ -237,6 +237,42 @@ sudo -u deploy /volume1/docker/nas-sites/deploy-agent.sh example.com staging
 Watch for the `agent: all sites ok` line. A `signature verification FAILED`
 line means cosign couldn't validate the image — see Troubleshooting.
 
+### 9. Keep Docker's networks out of 192.168.0.0/16
+
+Every compose project gets its own network, and Docker picks the subnet.
+With no pools configured, this NAS held its networks in 172.17 to 172.29
+as /16s and, once those ran short, in /20 blocks of 192.168.0.0/16. Docker
+avoids the NAS's own interfaces, but it cannot know about a network at the
+far end of a site-to-site VPN. On 2026-11-29 a project network took
+192.168.96.0/20, which contains 192.168.100.0/24, a remote LAN: the NAS
+routed its replies to that LAN into the Docker bridge, and from there the
+NAS was silent on every port while the rest of its LAN answered.
+
+Give the daemon a pool of small subnets instead. Container Manager starts
+`dockerd` with `--config-file /var/packages/ContainerManager/etc/dockerd.json`
+(root-only); add this key to the JSON object in that file:
+
+```json
+"default-address-pools": [{ "base": "172.16.0.0/12", "size": 24 }]
+```
+
+Then stop and run Container Manager in Package Center, re-apply the socket
+ownership (step 4: a package restart resets it), and check:
+
+```sh
+sudo /usr/local/bin/docker info --format '{{json .DefaultAddressPools}}'
+```
+
+It prints the pool when the setting is active and `null` when it is not.
+The setting survived a Container Manager restart on 2026-11-29. The file
+is on the root filesystem, so run the same check after a Container Manager
+or DSM update and add the key again if it prints `null`.
+
+A network keeps its subnet until it is removed. To move an existing stack
+into the pool, take it down and let the agent bring it up (the commands
+under "Agent runs but nothing happens"); the stacks moved that way came
+back as 172.16.N.0/24.
+
 ## Day-2 operations
 
 ### Updating the agent script
@@ -581,6 +617,21 @@ running. To force a redeploy:
 sudo docker compose -p <project> -f <compose-file> down
 sudo /volume1/docker/nas-sites/deploy-agent.sh <domain> <env>
 ```
+
+### The NAS does not answer one remote network
+
+Other hosts on the NAS's LAN answer from that network, the NAS does not,
+on any port. Ask the NAS which way it would reply:
+
+```sh
+/sbin/ip route get <an address in the remote network>
+```
+
+A `dev docker-…` in the answer means a Docker network covers that range.
+`/sbin/ip route | grep docker` lists every range Docker holds. Remove the
+network that overlaps (`sudo /usr/local/bin/docker network rm <id>`, the
+id being the suffix of the bridge name) and set the address pool as in
+[§9](#9-keep-dockers-networks-out-of-1921680016).
 
 ### Where are the logs?
 
